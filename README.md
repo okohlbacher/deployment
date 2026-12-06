@@ -78,6 +78,7 @@ Basic configuration occurs via environment variables in file `.env`.
 | `BACKEND_CONNECTOR_TYPE`  |      ❌     | Set to one of { `broker`, `peer2peer` } to specify the desired connector type (see below)                                                                                                                                                                  | 
 | `BACKEND_RD_RANDOM_DATA`  |      ❌     | Set to a positive integer to activate in-memory generation of Rare Diseases (RD) random data (for test purposes)                                                                                                                                           |
 | `BACKEND_MTB_RANDOM_DATA` |      ❌     | Set to a positive integer to activate in-memory generation of Mol. Tumor Board (MTB) random data (for test purposes)                                                                                                                                       |
+| `BACKEND_SIMILARITY_ENABLED` |      ❌     | Set to `true` to enable the own-site search for similar patients in the MTB and RD modules; requires a backend and portal version that contain the feature (default `false`)                                                                              |
 | `BACKEND_HGNC_GENESET_URL`|      ❌     | The DNPM:DIP application needs the [Complete HGNC Gene Set (JSON)](https://genenames.org/download/). By default, the official URL will be used to attempt downloading it, but in case this URL is not accessible from your setup infrastructure, you can override the default value e.g. to provide the URL of a proxy. See [details below](https://github.com/dnpm-dip/deployment?tab=readme-ov-file#hgnc-gene-set-provision)| 
 | `PORTAL_IMAGE_TAG`        |      ❌     | Used to override the default tag for the `portal` docker image |
 | `BACKEND_IMAGE_TAG`       |      ❌     | Used to override the default tag for the `backend` docker image |
@@ -405,6 +406,25 @@ mv hgnc_complete_set.json /var/lib/docker/volumes/..._backend-data/_data/hgnc/hg
 
 ##### Fallback
 In case of failure to obtain an up-to-date HGNC gene set, the application falls back to a pre-packaged, but thus possibly older version of it.
+
+-------
+#### Similar patients search
+
+The own-site search for similar patients in the MTB and RD modules is disabled by default and can be enabled via the environment variable `BACKEND_SIMILARITY_ENABLED=true` (see the Docker Compose Environment table above); it requires a backend and portal version that contain the feature. With the flag off, the similarity API routes return 404 and the portal hides the search.
+
+Access to the search is governed per use case by the permissions `mtb_similarity_search` / `rd_similarity_search`, which an administrator assigns to users via the roles `mtb_similarity_rights` / `rd_similarity_rights`. These permissions and roles are registered in Authup at every start, including when the flag is off. Existing users do not receive them automatically.
+
+The index is built in memory from local patient records after start. Patient searches return HTTP 503 until it is ready. Engine measurements give about 1 to 1.5 seconds to build the index per 20,000 records; loading the records and other start-up work take additional time. A broken metric provider makes that use case's similarity service unavailable (503) without stopping the gateway.
+
+For heap planning, earlier engine measurements at 20,000 records give roughly 60 to 300 MB of additional index memory per use case, on top of the patient record store. The current compact numeric result cache adds about 35 MB per use case at that size with all 32 default entries full, excluding cache keys and warnings. Allow further headroom for concurrent searches and response serialization. A recent integration run with 20,000 MTB and 20,000 RD records used about 2 GiB of live heap in total; this is a generated-data measurement, not a production limit. The backend image defaults to `JAVA_OPTS="-Xmx6g"`. To raise the limit, set e.g. `JAVA_OPTS=-Xmx8g` in the backend service's Compose `environment` configuration and recreate the container; this replaces the image default. Ensure the host or container memory limit leaves room beyond the Java heap.
+
+Metric selection and cache size are JVM system properties set through `JAVA_OPTS`: `dnpm.dip.similarity.mtb.metrics` / `dnpm.dip.similarity.rd.metrics` select comma-separated metric ids (all bundled metrics by default), and `dnpm.dip.similarity.mtb.metric.default` / `dnpm.dip.similarity.rd.metric.default` select the default (`dip-mtb-v0` / `dip-rd-v0`). The default must be among the selected metrics. `dnpm.dip.similarity.cache.results` sets the cache entries per use case (default 32; a non-negative integer, with 0 disabling caching). For example, use `JAVA_OPTS="-Xmx8g -Ddnpm.dip.similarity.mtb.metrics=dip-mtb-v0 -Ddnpm.dip.similarity.mtb.metric.default=dip-mtb-v0 -Ddnpm.dip.similarity.cache.results=16"`. Further metrics require a gateway image built with their providers on its classpath.
+
+Similarity calls write daily audit files at `/dnpm_data/similarity/audit/{mtb,rd}/audit-YYYY-MM-DD.jsonl`, with an `audit.key` in each use-case directory, in the `backend-data` volume. New directories and files are owner-only on POSIX storage. The application neither rotates nor deletes the audit files; plan retention and disk capacity. Protect the key and back it up together with the files: access to the key and logs permits testing candidate patient ids against their keyed digests. The files form a hash chain, but no audit verifier is supplied. If a file write fails, the call continues and the audit record falls back to the application log at error level; file writing is retried on subsequent calls.
+
+Keep the audit directory (`<data dir>/similarity/audit/`) on node-local durable storage. Each audited similarity call writes one line synchronously. In the integration measurements this cost about 1 ms per call locally, compared with 50 to 100 ms on the test cluster's network file system, with tails up to about 0.7 seconds.
+
+On upgrade or rollback there is no persisted similarity index to migrate: it is rebuilt after start when enabled. Audit files and keys remain in the data volume, and the permissions and roles remain in Authup, including after disabling the flag or rolling back to a version without the feature.
 
 
 ## Further Links

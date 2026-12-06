@@ -71,6 +71,7 @@ services:
       - LOCAL_SITE=${BACKEND_LOCAL_SITE}   # Format: {Site-ID}:{Site-name}, e.g. UKT:Tübingen
       - RD_RANDOM_DATA=${BACKEND_RD_RANDOM_DATA:--1}
       - MTB_RANDOM_DATA=${BACKEND_MTB_RANDOM_DATA:--1}
+      - SIMILARITY_ENABLED=${BACKEND_SIMILARITY_ENABLED:-false}
       - HATEOAS_HOST=${BASE_URL}/api
       - CONNECTOR_TYPE=${BACKEND_CONNECTOR_TYPE:-broker}
       - AUTHUP_URL=client://system:${AUTHUP_SECRET:-start123}@http://authup:3000
